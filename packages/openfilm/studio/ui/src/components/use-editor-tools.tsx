@@ -13,7 +13,7 @@ import { canReplace, familyOfClip, replaceClip, type ReplaceFamily, type Replace
 import { freezeSourceMs, planFreeze } from '@/lib/freeze-frame';
 import { LOUDNESS_TARGETS, measuredSpan, normalizeVolume } from '@/lib/loudness';
 import {
-  addMarker, addNote, changeMarker, markerClip, nextMarker, parseMarkers, placeMarkers, removeMarker, type Marker, type PlacedMarker,
+  addMarker, addNote, changeMarker, markerClip, nextMarker, parseMarkers, placeMarkers, removeMarker, type Marker, type NoteAim, type PlacedMarker,
 } from '@/lib/markers';
 import type { ClipEdit } from '@/lib/film-clip-edits';
 import { historyMoved } from '@/lib/project-history';
@@ -131,28 +131,39 @@ export function useEditorTools({
    * A note (批注): on the clips or captions given (else the selected ones), over all of them; with none, on the range
    * marked (I and O); with none, at the playhead. Its card opens, its note field ready.
    */
-  const addNoteHere = React.useCallback((on?: readonly TimelineBlock[]) => {
+  const addNoteHere = React.useCallback((on?: readonly TimelineBlock[], at?: number) => {
     const keys = new Set(selectedClipIds);
-    const blocks = on ?? tracksRef.current.flatMap((tr) => tr.blocks.filter((b) => keys.has(b.clipId ?? b.id)));
-    const range = rangeRef?.current;
+    const atMs = at ?? timeRef.current;
+    const range = at === undefined ? rangeRef?.current : null;
+    let blocks = on ?? tracksRef.current.flatMap((tr) => tr.blocks.filter((b) => keys.has(b.clipId ?? b.id)));
     let startMs: number;
     let endMs: number | null;
     let about: string;
+    /* nothing chosen and no range: the shot under that moment, so the note has a length to drag from */
+    if (!blocks.length && !(range && range.endMs > range.startMs)) {
+      const shot = tracksRef.current.flatMap((tr) => tr.blocks).find((b) => b.kind === 'video' && b.startMs <= atMs && atMs < b.endMs);
+      if (shot) blocks = [shot];
+    }
+    const isCaption = (b: TimelineBlock) => Boolean(b.cue) || b.kind === 'caption';
+    const aim: NoteAim[] = [];
     if (blocks.length) {
       startMs = Math.min(...blocks.map((b) => b.startMs));
       endMs = Math.max(...blocks.map((b) => b.endMs));
       const sorted = [...blocks].sort((a, b) => a.startMs - b.startMs);
-      about = sorted.map((b) => (b.cue || b.kind === 'caption' ? `字幕[${b.cue?.id ?? b.clipId ?? b.id}]「${b.title}」` : `镜头[${b.clipId ?? b.id}]${b.title && b.title !== b.clipId ? ` ${b.title}` : ''}`)).join('；');
+      about = sorted.map((b) => (isCaption(b) ? `字幕[${b.cue?.id ?? b.clipId ?? b.id}]「${b.title}」` : `镜头[${b.clipId ?? b.id}]${b.title && b.title !== b.clipId ? ` ${b.title}` : ''}`)).join('；');
+      if (blocks.some((b) => !isCaption(b) && (b.kind === 'video' || b.kind === 'mg'))) aim.push('画面');
+      if (blocks.some(isCaption)) aim.push('字幕');
+      if (blocks.some((b) => b.kind === 'voice' || b.kind === 'music' || b.kind === 'sfx')) aim.push('配音');
     } else if (range && range.endMs > range.startMs) {
       startMs = range.startMs;
       endMs = range.endMs;
       about = '自选范围';
     } else {
-      startMs = timeRef.current;
-      endMs = null;
-      about = '时间点';
+      startMs = atMs;
+      endMs = atMs + 2000;
+      about = '自选范围';
     }
-    const { list, added } = addNote(markersRef.current, startMs, endMs, about);
+    const { list, added } = addNote(markersRef.current, startMs, endMs, about, aim);
     saveMarkers(list);
     setNaming(added.id);
   }, [selectedClipIds, rangeRef, saveMarkers, timeRef]);
@@ -173,7 +184,8 @@ export function useEditorTools({
     onRemove: (id) => saveMarkers(removeMarker(markersRef.current, id)),
     naming,
     onNamed,
-  }), [saveMarkers, naming, onNamed]);
+    now: () => timeRef.current,
+  }), [saveMarkers, naming, onNamed, timeRef]);
 
   /** The editor's keys for markers (lib/keymap): true when it was one. */
   const onKey = React.useCallback((cmd: ActionId): boolean => {
@@ -435,8 +447,10 @@ export function useEditorTools({
   /* the ruler's own menu: a marker there (on the film), as M puts one at the playhead */
   const rulerMenu = React.useCallback((atMs: number): ContextMenuEntry[] => [
     { id: 'add-marker', label: t('editorTools.markerAdd'), icon: <MarkerGlyph size={14} />, shortcut: keyHint('add-marker'), onSelect: () => addMarkerHere(null, atMs) },
-    { id: 'add-note', label: rangeRef?.current ? '给选中的范围写批注' : '在这里写批注', icon: <MessageSquarePlus size={14} />, onSelect: () => (rangeRef?.current ? addNoteHere([]) : (() => { const { list, added } = addNote(markersRef.current, atMs, null, '时间点'); saveMarkers(list); setNaming(added.id); })()) },
-  ], [addMarkerHere, addNoteHere, rangeRef, saveMarkers, t, keyHint]);
+    rangeRef?.current
+      ? { id: 'add-note', label: '给 I/O 选中的范围写批注', icon: <MessageSquarePlus size={14} />, onSelect: () => addNoteHere([]) }
+      : { id: 'add-note', label: '给这里的镜头写批注', icon: <MessageSquarePlus size={14} />, onSelect: () => addNoteHere([], atMs) },
+  ], [addMarkerHere, addNoteHere, rangeRef, t, keyHint]);
   const trackOverlay = React.useCallback((track: TimelineTrack, pxPerMs: number, seekMarker: (ms: number) => void) => {
     const here = clipMarkersByTrack.get(track.lane);
     return here ? <ClipMarkers placed={here} pxPerMs={pxPerMs} height={track.height ?? ownTrackHeight(track)} actions={markerActions} onSeek={seekMarker} /> : null;

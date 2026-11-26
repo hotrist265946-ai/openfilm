@@ -36,7 +36,14 @@ export interface Marker {
   note?: string;
   /** A note: what it is on (the clips' or captions' names, or the range marked), as it was when written. */
   about?: string;
+  /** A note: what it asks to change (the picture, the captions, the voice, the whole). */
+  aim?: NoteAim[];
 }
+
+export const NOTE_AIMS = ['画面', '字幕', '配音', '整体'] as const;
+export type NoteAim = (typeof NOTE_AIMS)[number];
+/** The shortest a note's range is dragged to, ms (a frame). */
+export const NOTE_MIN_MS = 1000 / 30;
 
 /** The most a project keeps, and the longest name. */
 export const MARKERS_MAX = 1000;
@@ -45,7 +52,7 @@ export const MARKER_NOTE_MAX = 4000;
 export const MARKER_ABOUT_MAX = 400;
 
 /** Whether a marker is a note (批注): it has a note, an end or what it is on. */
-export const isNote = (m: Marker): boolean => m.note !== undefined || m.end !== undefined || m.about !== undefined;
+export const isNote = (m: Marker): boolean => m.note !== undefined || m.end !== undefined || m.about !== undefined || m.aim !== undefined;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -71,6 +78,7 @@ export function parseMarkers(raw: unknown): Marker[] {
       ...(end != null ? { end } : {}),
       ...(typeof m.note === 'string' ? { note: m.note.slice(0, MARKER_NOTE_MAX) } : {}),
       ...(typeof m.about === 'string' ? { about: m.about.slice(0, MARKER_ABOUT_MAX) } : {}),
+      ...(Array.isArray(m.aim) ? { aim: NOTE_AIMS.filter((a) => (m.aim as unknown[]).includes(a)) } : {}),
     });
     if (out.length >= MARKERS_MAX) break;
   }
@@ -130,7 +138,7 @@ export function addMarker(list: readonly Marker[], atMs: number, clip?: ClipPlac
  * A note added on the film over [startMs, endMs] (a point when endMs is null or not after startMs), on frames, its
  * note empty for the person to write: always a new one (two notes on one place are two opinions).
  */
-export function addNote(list: readonly Marker[], startMs: number, endMs: number | null, about: string): { list: Marker[]; added: Marker } {
+export function addNote(list: readonly Marker[], startMs: number, endMs: number | null, about: string, aim: readonly NoteAim[] = []): { list: Marker[]; added: Marker } {
   const a = snapToFrame(Math.max(0, startMs));
   const b = endMs == null ? null : snapToFrame(Math.max(0, endMs));
   const added: Marker = {
@@ -140,12 +148,13 @@ export function addNote(list: readonly Marker[], startMs: number, endMs: number 
     ...(b != null && b > a ? { end: Math.round(b) / 1000 } : {}),
     note: '',
     about: about.slice(0, MARKER_ABOUT_MAX),
+    aim: NOTE_AIMS.filter((a) => aim.includes(a)),
   };
   return { list: [...list, added], added };
 }
 
 /** One marker changed: its name (empty takes it away), color, film time (a note's end moves with it), or note. */
-export function changeMarker(list: readonly Marker[], id: string, change: { name?: string; color?: MarkerColor; t?: number; note?: string }): Marker[] {
+export function changeMarker(list: readonly Marker[], id: string, change: { name?: string; color?: MarkerColor; t?: number; note?: string; end?: number | null; aim?: readonly NoteAim[] }): Marker[] {
   return list.map((m) => {
     if (m.id !== id) return m;
     const next: Marker = { ...m };
@@ -160,6 +169,12 @@ export function changeMarker(list: readonly Marker[], id: string, change: { name
       if (next.end !== undefined) next.end = Math.round((next.end + next.t - m.t) * 1000) / 1000;
     }
     if (change.note !== undefined) next.note = change.note.slice(0, MARKER_NOTE_MAX);
+    /* a note's end said outright (its edge dragged, or set at the playhead): after its start, else a point */
+    if (change.end !== undefined && !next.clip) {
+      if (change.end != null && Number.isFinite(change.end) && change.end > next.t) next.end = Math.round(change.end * 1000) / 1000;
+      else delete next.end;
+    }
+    if (change.aim !== undefined) next.aim = NOTE_AIMS.filter((a) => change.aim!.includes(a));
     return next;
   });
 }

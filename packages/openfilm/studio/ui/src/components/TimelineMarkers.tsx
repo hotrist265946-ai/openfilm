@@ -9,13 +9,15 @@ import { createPortal } from 'react-dom';
 import { Trash2 } from 'lucide-react';
 
 import { useT } from '@/i18n';
-import { isNote, MARKER_COLORS, MARKER_NAME_MAX, MARKER_NOTE_MAX, MARKER_PAINT, type Marker, type MarkerColor, type PlacedMarker } from '@/lib/markers';
+import { isNote, MARKER_COLORS, MARKER_NAME_MAX, MARKER_NOTE_MAX, MARKER_PAINT, NOTE_AIMS, NOTE_MIN_MS, type Marker, type MarkerColor, type NoteAim, type PlacedMarker } from '@/lib/markers';
 import { formatTimecode } from '@/lib/timecode';
 
 import type { MarkerLaneView } from './Timeline';
 
 export interface MarkerActions {
-  onChange: (id: string, change: { name?: string; color?: MarkerColor; t?: number; note?: string }) => void;
+  onChange: (id: string, change: { name?: string; color?: MarkerColor; t?: number; note?: string; end?: number | null; aim?: readonly NoteAim[] }) => void;
+  /** Where the playhead is, ms: a note's start or end is set there from its card. */
+  now?: () => number;
   onRemove: (id: string) => void;
   /** The marker whose card is asked for (M again on a marker), and that it was opened. */
   naming: string | null;
@@ -142,7 +144,7 @@ function MarkerCard({ placed, x, y, focusName, actions, onClose }: {
       {note ? (
         <>
           {marker.about ? (
-            <div className="line-clamp-3 text-[11px] leading-[1.35]" style={{ color: 'var(--text-muted)' }} title={marker.about} data-note-about="">{marker.about}</div>
+            <div className="line-clamp-3 text-[11px] leading-[1.35]" style={{ color: 'var(--text-muted)' }} title={marker.about} data-note-about="">新建时选中：{marker.about}</div>
           ) : null}
           <textarea
             ref={noteField}
@@ -159,6 +161,53 @@ function MarkerCard({ placed, x, y, focusName, actions, onClose }: {
             onBlur={keepName}
             className="min-h-[96px] w-full resize-y rounded-[4px] bg-[var(--bg-panel)] px-1.5 py-1 text-[12px] leading-[1.45] text-[var(--text)] outline-none ring-1 ring-[var(--border)] focus:ring-[var(--accent)]"
           />
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="要改的是" data-note-aims="">
+            <span className="mr-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>要改：</span>
+            {NOTE_AIMS.map((a) => {
+              const on = marker.aim?.includes(a) ?? false;
+              return (
+                <button
+                  key={a}
+                  type="button"
+                  aria-pressed={on}
+                  data-note-aim={a}
+                  onClick={() => actions.onChange(marker.id, { aim: on ? (marker.aim ?? []).filter((x) => x !== a) : [...(marker.aim ?? []), a] })}
+                  className="h-[22px] rounded-full px-2 text-[11px] outline-none ring-1 transition focus-visible:ring-[var(--accent)]"
+                  style={on
+                    ? { background: MARKER_PAINT[marker.color], color: '#111', boxShadow: 'none', borderColor: 'transparent' }
+                    : { background: 'var(--bg-panel)', color: 'var(--text-muted)' }}
+                >
+                  {a}
+                </button>
+              );
+            })}
+          </div>
+          {actions.now ? (
+            <div className="flex items-center gap-1 text-[11px]" style={{ color: 'var(--text-muted)' }} data-note-times="">
+              <button
+                type="button"
+                data-note-set="start"
+                title="把批注的起点放到播放头这里"
+                onClick={() => {
+                  const now = actions.now!();
+                  const end = placed.endMs ?? placed.ms;
+                  if (now < end - NOTE_MIN_MS / 2) actions.onChange(marker.id, { t: now / 1000, end: end / 1000 });
+                }}
+                className="rounded-[4px] px-1.5 py-0.5 outline-none ring-1 ring-[var(--border)] transition hover:bg-black/5 focus-visible:ring-[var(--accent)] dark:hover:bg-white/10"
+              >起点 = 播放头</button>
+              <button
+                type="button"
+                data-note-set="end"
+                title="把批注的终点放到播放头这里"
+                onClick={() => {
+                  const now = actions.now!();
+                  if (now > placed.ms + NOTE_MIN_MS / 2) actions.onChange(marker.id, { end: now / 1000 });
+                }}
+                className="rounded-[4px] px-1.5 py-0.5 outline-none ring-1 ring-[var(--border)] transition hover:bg-black/5 focus-visible:ring-[var(--accent)] dark:hover:bg-white/10"
+              >终点 = 播放头</button>
+              <span className="ml-auto" style={{ color: 'var(--text-faint)' }}>或在轨道上拖色带两头</span>
+            </div>
+          ) : null}
         </>
       ) : null}
       <div className="flex items-center gap-1" role="radiogroup" aria-label={t('editorTools.markerColor')}>
@@ -301,28 +350,120 @@ export function LaneMarkers({ placed, lane, actions }: { placed: readonly Placed
     el.addEventListener('pointerup', finish);
     el.addEventListener('pointercancel', finish);
   };
+  /* a note's band in hand: where its start and end are now (ms) */
+  const [span, setSpan] = React.useState<{ id: string; a: number; b: number } | null>(null);
+  const pressBand = (e: React.PointerEvent, p: PlacedMarker, mode: 'move' | 'start' | 'end') => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.button !== 0 || stopDrag.current || p.endMs == null) return;
+    const el = e.currentTarget as HTMLElement;
+    const band = (el.closest('[data-note-band]') as HTMLElement | null) ?? el;
+    const pointerId = e.pointerId;
+    el.setPointerCapture(pointerId);
+    const x0 = e.clientX;
+    const a0 = p.ms;
+    const b0 = p.endMs;
+    const color = MARKER_PAINT[p.marker.color];
+    const snap = snapForDrag();
+    const spanAt = (x: number): [number, number] => {
+      const d = (x - x0) / pxPerMs;
+      if (mode === 'move') { const a = snap(Math.max(0, a0 + d)); return [a, a + (b0 - a0)]; }
+      if (mode === 'start') return [Math.min(snap(Math.max(0, a0 + d)), b0 - NOTE_MIN_MS), b0];
+      return [a0, Math.max(snap(b0 + d), a0 + NOTE_MIN_MS)];
+    };
+    let dragged = false;
+    let frame = 0;
+    let clientX = x0;
+    const edgeOf = (n: [number, number]) => (mode === 'end' ? n[1] : n[0]);
+    const draw = () => {
+      frame = 0;
+      const n = spanAt(clientX);
+      dragged = true;
+      setSpan({ id: p.marker.id, a: n[0], b: n[1] });
+      guide({ ms: edgeOf(n), color, held: true });
+      preview(edgeOf(n));
+    };
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!dragged && Math.abs(ev.clientX - x0) < 4) return;
+      clientX = ev.clientX;
+      if (!frame) frame = requestAnimationFrame(draw);
+    };
+    const cleanup = () => {
+      if (frame) cancelAnimationFrame(frame);
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', finish);
+      el.removeEventListener('pointercancel', finish);
+      stopDrag.current = null;
+    };
+    const finish = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      cleanup();
+      setSpan(null);
+      guide(null);
+      if (ev.type === 'pointercancel') { if (dragged) seek(a0); return; }
+      dragged ||= Math.abs(ev.clientX - x0) >= 4;
+      if (!dragged) { seek(a0); openAt(band, p); return; }
+      const [a, b] = spanAt(ev.clientX);
+      if (mode === 'move') actions.onChange(p.marker.id, { t: a / 1000 });
+      else if (mode === 'start') actions.onChange(p.marker.id, { t: a / 1000, end: b / 1000 });
+      else actions.onChange(p.marker.id, { end: b / 1000 });
+      seek(edgeOf([a, b]));
+    };
+    stopDrag.current = cleanup;
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', finish);
+    el.addEventListener('pointercancel', finish);
+  };
   const film = placed.filter((p) => !p.clip);
   /* where each pin is drawn, left to right: a name runs up to the next pin */
   const xs = film.map((p) => (moving?.id === p.marker.id ? moving.ms : p.ms) * pxPerMs).sort((a, b) => a - b);
   return (
     <>
-      {/* a note over a range: a band in its color from its start to its end (it moves with its pin) */}
+      {/* a note over a range: a band in its color from its start to its end, its first line in it. Dragged by its
+          middle it moves, by an edge that end moves; a click goes to its start and opens its card. */}
       {film.map((p) => {
         if (p.endMs == null) return null;
-        const shift = moving?.id === p.marker.id ? moving.ms - p.ms : 0;
-        const x = (p.ms + shift) * pxPerMs;
-        const w = Math.max(2, (p.endMs - p.ms) * pxPerMs);
+        const live = span?.id === p.marker.id ? span : null;
+        const a = live ? live.a : p.ms;
+        const b = live ? live.b : p.endMs;
+        const x = a * pxPerMs;
+        const w = Math.max(6, (b - a) * pxPerMs);
         const c = MARKER_PAINT[p.marker.color];
+        const on = open?.id === p.marker.id;
         return (
           <div
             key={`band:${p.marker.id}`}
+            data-marker={p.marker.id}
             data-note-band={p.marker.id}
-            className="pointer-events-none absolute inset-y-[3px] z-[1] rounded-[2px]"
-            style={{ left: x, width: w, background: `${c}40`, borderLeft: `2px solid ${c}`, borderRight: `2px solid ${c}` }}
-          />
+            aria-label={labelOf(p.marker) || undefined}
+            title={`${labelOf(p.marker)}\n${formatTimecode(a)} – ${formatTimecode(b)}\n拖中间移动，拖两头改起止`}
+            className="absolute inset-y-[1px] z-[1] flex cursor-grab items-center overflow-hidden rounded-[3px] active:cursor-grabbing"
+            style={{ left: x, width: w, pointerEvents: 'auto', background: `${c}55`, boxShadow: on ? `0 0 0 1.5px #fff` : undefined }}
+            onPointerDown={(e) => pressBand(e, p, 'move')}
+            onPointerEnter={() => { if (!span) guide({ ms: a, color: c, held: false }); }}
+            onPointerLeave={() => { if (!span) guide(null); }}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); openAt(e.currentTarget, p, true); }}
+          >
+            <span className="pointer-events-none truncate whitespace-nowrap pl-[9px] pr-[9px] text-[10px] font-medium leading-none" style={{ color: '#111' }}>
+              {labelOf(p.marker)}
+            </span>
+            {(['start', 'end'] as const).map((edge) => (
+              <span
+                key={edge}
+                data-note-edge={edge}
+                className="absolute inset-y-0 w-[7px] cursor-ew-resize"
+                style={{ [edge === 'start' ? 'left' : 'right']: 0, background: c }}
+                onPointerDown={(e) => pressBand(e, p, edge)}
+              />
+            ))}
+          </div>
         );
       })}
       {film.map((p) => {
+        if (p.endMs != null) return null;
         const ms = moving?.id === p.marker.id ? moving.ms : p.ms;
         const x = ms * pxPerMs;
         const on = open?.id === p.marker.id;

@@ -22,11 +22,12 @@ const MAX = 1000;
 const NAME_MAX = 80;
 const NOTE_MAX = 4000;
 const ABOUT_MAX = 400;
+const AIMS = ['画面', '字幕', '配音', '整体'];
 
 /**
  * A note (批注) is a marker with `note` (what the person wants changed), `about` (what it is on) and, on the film, `end`
  * (it then covers [t, end]).
- * @typedef {{ id: string, t: number, clip?: string, name?: string, color: string, end?: number, note?: string, about?: string }} Marker
+ * @typedef {{ id: string, t: number, clip?: string, name?: string, color: string, end?: number, note?: string, about?: string, aim?: string[] }} Marker
  */
 
 /** @param {unknown} v @returns {v is Record<string, unknown>} */
@@ -55,6 +56,7 @@ export function parseMarkers(raw) {
       ...(end != null ? { end } : {}),
       ...(typeof m.note === 'string' ? { note: m.note.slice(0, NOTE_MAX) } : {}),
       ...(typeof m.about === 'string' ? { about: m.about.slice(0, ABOUT_MAX) } : {}),
+      ...(Array.isArray(m.aim) ? { aim: AIMS.filter((a) => /** @type {unknown[]} */ (m.aim).includes(a)) } : {}),
     });
     if (out.length >= MAX) break;
   }
@@ -87,7 +89,7 @@ const clock = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0
  * @param {string} root @param {Marker[]} list
  */
 export async function writeNotes(root, list) {
-  const notes = list.filter((m) => m.note !== undefined || m.end !== undefined || m.about !== undefined).sort((a, b) => a.t - b.t);
+  const notes = list.filter((m) => m.note !== undefined || m.end !== undefined || m.about !== undefined || m.aim !== undefined).sort((a, b) => a.t - b.t);
   const path = join(root, NOTES_FILE);
   if (!notes.length) {
     try { await readFile(path); } catch { return; }
@@ -96,7 +98,10 @@ export async function writeNotes(root, list) {
   if (!notes.length) lines.push('（暂无批注）', '');
   notes.forEach((m, i) => {
     const where = m.end !== undefined ? `${clock(m.t)} – ${clock(m.end)}` : clock(m.t);
-    lines.push(`## ${i + 1}. ${where}${m.about ? `　${m.about}` : ''}`, '', (m.note ?? '').trim() || '（还没写意见）', `<!-- id: ${m.id} -->`, '');
+    const aim = m.aim?.length ? `【改${m.aim.join('、')}】` : '';
+    lines.push(`## ${i + 1}. ${where}　${aim}`.trimEnd(), '');
+    if (m.about) lines.push(`> 新建时选中：${m.about}（之后拖动过的话，以上面的时间为准）`, '');
+    lines.push((m.note ?? '').trim() || '（还没写意见）', `<!-- id: ${m.id} -->`, '');
   });
   await writeAtomic(path, lines.join('\n'));
 }

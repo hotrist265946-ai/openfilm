@@ -100,3 +100,17 @@ test('notes (批注): a range on the film, kept with what they are on, moved who
   const placed = placeMarkers(moved, []);
   assert.equal(placed[0]!.endMs, 8467);
 });
+
+test('a note says what it asks to change, and its start and end are set on their own', () => {
+  const { list, added } = addNote([], 1000, 3000, '镜头[s01]', ['画面']);
+  assert.deepEqual(added.aim, ['画面']);
+  let next = changeMarker(list, added.id, { aim: ['字幕', '画面', 'x' as never] });
+  assert.deepEqual(next[0]!.aim, ['画面', '字幕'], 'in their own order, only the known ones');
+  next = changeMarker(next, added.id, { end: 5 });
+  assert.equal(next[0]!.end, 5);
+  next = changeMarker(next, added.id, { t: 2, end: 5 });
+  assert.deepEqual([next[0]!.t, next[0]!.end], [2, 5], 'a start set with its end keeps the end');
+  next = changeMarker(next, added.id, { end: 1 });
+  assert.equal(next[0]!.end, undefined, 'an end before the start makes it a point');
+  assert.deepEqual(parseMarkers(JSON.parse(JSON.stringify(next)))[0]!.aim, ['画面', '字幕']);
+});
