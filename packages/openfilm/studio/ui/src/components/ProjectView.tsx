@@ -2629,7 +2629,7 @@ export function ProjectView({ projectId, onProject }: {
   const pickReplacement = React.useCallback((family: ReplaceFamily) => pickReplacementRef.current(family), []);
   const tools = useEditorTools({
     projectId, tracks: timelineTracks, film: film.film, settings, patchSettings, player, timeRef, seek: scrubCommit, edit: editOps, record: film.record,
-    editModel, selectedClipIds: selectedKeys, listing, toast, pickFile: pickReplacement,
+    editModel, selectedClipIds: selectedKeys, listing, toast, pickFile: pickReplacement, rangeRef: rangeNowRef,
   });
   const shownTracks = React.useMemo(() => foldHeads(tools.tracks, foldedHeads), [tools.tracks, foldedHeads]);
   const organizeTimelineTracks = React.useCallback(async () => {

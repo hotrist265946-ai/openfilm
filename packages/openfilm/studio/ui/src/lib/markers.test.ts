@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addMarker, changeMarker, markerClip, nextMarker, parseMarkers, placeMarkers, removeMarker, type Marker } from './markers.ts';
+import { addMarker, addNote, changeMarker, isNote, markerClip, nextMarker, parseMarkers, placeMarkers, removeMarker, type Marker } from './markers.ts';
 import type { TimelineBlock, TimelineTrack } from './timeline-layout';
 
 const clip = (clipId: string, startMs: number, endMs: number, inMs = 0, speed?: number): TimelineBlock => ({
@@ -74,4 +74,29 @@ test('M marks the selected clip under the playhead, else the film', () => {
   /* selected, but the playhead is elsewhere: the film */
   assert.equal(markerClip(tracks, ['b'], 1000), null);
   assert.equal(markerClip(tracks, [], 1000), null);
+});
+
+test('notes (批注): a range on the film, kept with what they are on, moved whole, written', () => {
+  const { list, added } = addNote([], 4900, 7470, '镜头[s02]');
+  assert.equal(added.t, 4.9);
+  assert.equal(added.end, 7.467, 'the end on a frame');
+  assert.equal(added.about, '镜头[s02]');
+  assert.equal(added.note, '');
+  assert.ok(isNote(added));
+  const again = addNote(list, 4900, 7470, '镜头[s02]');
+  assert.equal(again.list.length, 2, 'a second note on the same place is a second opinion');
+  const point = addNote([], 1000, null, '时间点').added;
+  assert.equal(point.end, undefined);
+  const written = changeMarker(list, added.id, { note: '换个更清楚的镜头' });
+  assert.equal(written[0]!.note, '换个更清楚的镜头');
+  const moved = changeMarker(written, added.id, { t: 5.9 });
+  assert.equal(moved[0]!.t, 5.9);
+  assert.equal(moved[0]!.end, 8.467, 'its end moves with it');
+  const kept = parseMarkers(JSON.parse(JSON.stringify(moved)));
+  assert.deepEqual(kept, moved);
+  assert.equal(parseMarkers([{ id: 'x', t: 3, end: 2, color: 'red' }])[0]!.end, undefined, 'an end before its start is not kept');
+  assert.equal(parseMarkers([{ id: 'x', t: 3, end: 5, clip: 'c', color: 'red' }])[0]!.end, undefined, 'a clip marker has no end');
+  assert.ok(!isNote(parseMarkers([{ id: 'm1', t: 1, color: 'blue' }])[0]!), 'a marker is not a note');
+  const placed = placeMarkers(moved, []);
+  assert.equal(placed[0]!.endMs, 8467);
 });

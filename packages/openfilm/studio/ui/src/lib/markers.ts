@@ -30,11 +30,22 @@ export interface Marker {
   clip?: string;
   name?: string;
   color: MarkerColor;
+  /** A note's end, film seconds (a film marker only): the marker then covers [t, end]. */
+  end?: number;
+  /** A note: what the person wants changed there. */
+  note?: string;
+  /** A note: what it is on (the clips' or captions' names, or the range marked), as it was when written. */
+  about?: string;
 }
 
 /** The most a project keeps, and the longest name. */
 export const MARKERS_MAX = 1000;
 export const MARKER_NAME_MAX = 80;
+export const MARKER_NOTE_MAX = 4000;
+export const MARKER_ABOUT_MAX = 400;
+
+/** Whether a marker is a note (批注): it has a note, an end or what it is on. */
+export const isNote = (m: Marker): boolean => m.note !== undefined || m.end !== undefined || m.about !== undefined;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -48,12 +59,18 @@ export function parseMarkers(raw: unknown): Marker[] {
     if (typeof m.t !== 'number' || !Number.isFinite(m.t) || m.t < 0) continue;
     ids.add(m.id);
     const name = typeof m.name === 'string' ? m.name.trim().slice(0, MARKER_NAME_MAX) : '';
+    const t = Math.round(m.t * 1000) / 1000;
+    const clip = typeof m.clip === 'string' && m.clip ? m.clip : '';
+    const end = !clip && typeof m.end === 'number' && Number.isFinite(m.end) && m.end > t ? Math.round(m.end * 1000) / 1000 : null;
     out.push({
       id: m.id,
-      t: Math.round(m.t * 1000) / 1000,
-      ...(typeof m.clip === 'string' && m.clip ? { clip: m.clip } : {}),
+      t,
+      ...(clip ? { clip } : {}),
       ...(name ? { name } : {}),
       color: (MARKER_COLORS as readonly string[]).includes(String(m.color)) ? (m.color as MarkerColor) : 'blue',
+      ...(end != null ? { end } : {}),
+      ...(typeof m.note === 'string' ? { note: m.note.slice(0, MARKER_NOTE_MAX) } : {}),
+      ...(typeof m.about === 'string' ? { about: m.about.slice(0, MARKER_ABOUT_MAX) } : {}),
     });
     if (out.length >= MARKERS_MAX) break;
   }
@@ -77,8 +94,8 @@ export function clipMarkerMs(m: Marker, clip: ClipPlace): number | null {
   return ms >= clip.startMs - 0.5 && ms <= clip.endMs + 0.5 ? ms : null;
 }
 
-/** A marker on the film as it is drawn: where (ms), and the clip it is on. */
-export type PlacedMarker = { marker: Marker; ms: number; clip?: TimelineBlock };
+/** A marker on the film as it is drawn: where (ms), where a note's range ends (ms), and the clip it is on. */
+export type PlacedMarker = { marker: Marker; ms: number; endMs?: number; clip?: TimelineBlock };
 
 /** Every marker that shows, with its film time, in time order. A clip marker shows while its clip and moment do. */
 export function placeMarkers(list: readonly Marker[], tracks: readonly TimelineTrack[]): PlacedMarker[] {
@@ -86,7 +103,7 @@ export function placeMarkers(list: readonly Marker[], tracks: readonly TimelineT
   for (const tr of tracks) for (const b of tr.blocks) if (b.clipId && b.loc) clips.set(b.clipId, b);
   const out: PlacedMarker[] = [];
   for (const marker of list) {
-    if (!marker.clip) { out.push({ marker, ms: marker.t * 1000 }); continue; }
+    if (!marker.clip) { out.push({ marker, ms: marker.t * 1000, ...(marker.end != null ? { endMs: marker.end * 1000 } : {}) }); continue; }
     const clip = clips.get(marker.clip);
     const ms = clip ? clipMarkerMs(marker, clip) : null;
     if (clip && ms != null) out.push({ marker, ms, clip });
@@ -109,8 +126,26 @@ export function addMarker(list: readonly Marker[], atMs: number, clip?: ClipPlac
   return { list: [...list, added], added };
 }
 
-/** One marker changed: its name (empty takes it away), color, or film time. */
-export function changeMarker(list: readonly Marker[], id: string, change: { name?: string; color?: MarkerColor; t?: number }): Marker[] {
+/**
+ * A note added on the film over [startMs, endMs] (a point when endMs is null or not after startMs), on frames, its
+ * note empty for the person to write: always a new one (two notes on one place are two opinions).
+ */
+export function addNote(list: readonly Marker[], startMs: number, endMs: number | null, about: string): { list: Marker[]; added: Marker } {
+  const a = snapToFrame(Math.max(0, startMs));
+  const b = endMs == null ? null : snapToFrame(Math.max(0, endMs));
+  const added: Marker = {
+    id: markerId(list),
+    t: Math.round(a) / 1000,
+    color: 'orange',
+    ...(b != null && b > a ? { end: Math.round(b) / 1000 } : {}),
+    note: '',
+    about: about.slice(0, MARKER_ABOUT_MAX),
+  };
+  return { list: [...list, added], added };
+}
+
+/** One marker changed: its name (empty takes it away), color, film time (a note's end moves with it), or note. */
+export function changeMarker(list: readonly Marker[], id: string, change: { name?: string; color?: MarkerColor; t?: number; note?: string }): Marker[] {
   return list.map((m) => {
     if (m.id !== id) return m;
     const next: Marker = { ...m };
@@ -120,7 +155,11 @@ export function changeMarker(list: readonly Marker[], id: string, change: { name
       else delete next.name;
     }
     if (change.color) next.color = change.color;
-    if (change.t !== undefined && Number.isFinite(change.t)) next.t = Math.max(0, Math.round(change.t * 1000) / 1000);
+    if (change.t !== undefined && Number.isFinite(change.t)) {
+      next.t = Math.max(0, Math.round(change.t * 1000) / 1000);
+      if (next.end !== undefined) next.end = Math.round((next.end + next.t - m.t) * 1000) / 1000;
+    }
+    if (change.note !== undefined) next.note = change.note.slice(0, MARKER_NOTE_MAX);
     return next;
   });
 }

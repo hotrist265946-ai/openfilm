@@ -9,13 +9,13 @@ import { createPortal } from 'react-dom';
 import { Trash2 } from 'lucide-react';
 
 import { useT } from '@/i18n';
-import { MARKER_COLORS, MARKER_NAME_MAX, MARKER_PAINT, type Marker, type MarkerColor, type PlacedMarker } from '@/lib/markers';
+import { isNote, MARKER_COLORS, MARKER_NAME_MAX, MARKER_NOTE_MAX, MARKER_PAINT, type Marker, type MarkerColor, type PlacedMarker } from '@/lib/markers';
 import { formatTimecode } from '@/lib/timecode';
 
 import type { MarkerLaneView } from './Timeline';
 
 export interface MarkerActions {
-  onChange: (id: string, change: { name?: string; color?: MarkerColor; t?: number }) => void;
+  onChange: (id: string, change: { name?: string; color?: MarkerColor; t?: number; note?: string }) => void;
   onRemove: (id: string) => void;
   /** The marker whose card is asked for (M again on a marker), and that it was opened. */
   naming: string | null;
@@ -24,6 +24,14 @@ export interface MarkerActions {
 
 /** The card open for one marker, under (x, y) on the screen; `name`: its name field takes the keys at once. */
 type Open = { id: string; x: number; y: number; name: boolean } | null;
+
+/** What a marker is called on the timeline: its name, else a note's first line, else what the note is on. */
+function labelOf(m: Marker): string {
+  if (m.name) return m.name;
+  const first = (m.note ?? '').trim().split('\n')[0] ?? '';
+  if (first) return first;
+  return isNote(m) ? '批注' : '';
+}
 
 /** The card shared by the pins and the notches, and what opens it. */
 function useMarkerCard(list: readonly PlacedMarker[], actions: MarkerActions) {
@@ -63,21 +71,34 @@ function MarkerCard({ placed, x, y, focusName, actions, onClose }: {
   const { marker } = placed;
   const box = React.useRef<HTMLDivElement | null>(null);
   const field = React.useRef<HTMLInputElement | null>(null);
+  const noteField = React.useRef<HTMLTextAreaElement | null>(null);
+  const note = isNote(marker);
   const keepName = () => {
     const name = field.current?.value ?? '';
-    if (name.trim() !== (marker.name ?? '')) actions.onChange(marker.id, { name });
+    const text = noteField.current?.value;
+    const change: { name?: string; note?: string } = {};
+    if (name.trim() !== (marker.name ?? '')) change.name = name;
+    if (text !== undefined && text !== (marker.note ?? '')) change.note = text;
+    if (change.name !== undefined || change.note !== undefined) actions.onChange(marker.id, change);
   };
   const close = () => { keepName(); onClose(); };
   const closeRef = React.useRef(close);
   closeRef.current = close;
   React.useEffect(() => {
-    if (focusName) { field.current?.focus(); field.current?.select(); } else box.current?.focus();
+    if (focusName && noteField.current) { const el = noteField.current; el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    else if (focusName) { field.current?.focus(); field.current?.select(); } else box.current?.focus();
     /* a press elsewhere: the name as typed is kept, the card goes */
     const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) closeRef.current(); };
     window.addEventListener('pointerdown', away, true);
     return () => window.removeEventListener('pointerdown', away, true);
   }, [focusName]);
-  const W = 224;
+  const W = note ? 320 : 224;
+  /* under its pin, or above when it would run off the window's bottom (the timeline is at the bottom) */
+  const [top, setTop] = React.useState(y + 6);
+  React.useLayoutEffect(() => {
+    const h = box.current?.offsetHeight ?? 0;
+    setTop(y + 6 + h > window.innerHeight - 8 ? Math.max(8, y - 22 - h) : y + 6);
+  }, [y]);
   return (
     <div
       ref={box}
@@ -99,7 +120,7 @@ function MarkerCard({ placed, x, y, focusName, actions, onClose }: {
         if ((e.key === 'Delete' || e.key === 'Backspace') && e.target === box.current) { e.preventDefault(); actions.onRemove(marker.id); onClose(); }
       }}
       className="fixed z-[10001] flex flex-col gap-2 rounded-[8px] border p-2 shadow-[var(--shadow-lg)] outline-none"
-      style={{ left: Math.max(8, Math.min(x - W / 2, window.innerWidth - W - 8)), top: y + 6, width: W, background: 'var(--bg-raised)', borderColor: 'var(--border)' }}
+      style={{ left: Math.max(8, Math.min(x - W / 2, window.innerWidth - W - 8)), top, width: W, background: 'var(--bg-raised)', borderColor: 'var(--border)' }}
     >
       <div className="flex items-center gap-1.5">
         <span className="shrink-0"><MarkerGlyph size={13} fill={MARKER_PAINT[marker.color]} /></span>
@@ -108,7 +129,7 @@ function MarkerCard({ placed, x, y, focusName, actions, onClose }: {
           defaultValue={marker.name ?? ''}
           maxLength={MARKER_NAME_MAX}
           aria-label={t('editorTools.markerName')}
-          placeholder={t('editorTools.markerUntitled')}
+          placeholder={note ? '标题（可不填）' : t('editorTools.markerUntitled')}
           onKeyDown={(e) => {
             e.stopPropagation();
             if (e.key === 'Enter') { e.preventDefault(); close(); }
@@ -118,6 +139,28 @@ function MarkerCard({ placed, x, y, focusName, actions, onClose }: {
           className="h-[24px] min-w-0 flex-1 rounded-[4px] bg-[var(--bg-panel)] px-1.5 text-[12px] text-[var(--text)] outline-none ring-1 ring-[var(--border)] focus:ring-[var(--accent)]"
         />
       </div>
+      {note ? (
+        <>
+          {marker.about ? (
+            <div className="line-clamp-3 text-[11px] leading-[1.35]" style={{ color: 'var(--text-muted)' }} title={marker.about} data-note-about="">{marker.about}</div>
+          ) : null}
+          <textarea
+            ref={noteField}
+            defaultValue={marker.note ?? ''}
+            maxLength={MARKER_NOTE_MAX}
+            rows={5}
+            aria-label="修改意见"
+            placeholder="写下你的修改意见，例如：这里换成更清楚的镜头 / 字幕改成…（⌘Enter 保存并关闭）"
+            data-note-text=""
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); close(); }
+            }}
+            onBlur={keepName}
+            className="min-h-[96px] w-full resize-y rounded-[4px] bg-[var(--bg-panel)] px-1.5 py-1 text-[12px] leading-[1.45] text-[var(--text)] outline-none ring-1 ring-[var(--border)] focus:ring-[var(--accent)]"
+          />
+        </>
+      ) : null}
       <div className="flex items-center gap-1" role="radiogroup" aria-label={t('editorTools.markerColor')}>
         {MARKER_COLORS.map((c) => (
           <button
@@ -135,14 +178,14 @@ function MarkerCard({ placed, x, y, focusName, actions, onClose }: {
         ))}
       </div>
       <div className="flex items-center justify-between border-t pt-1.5" style={{ borderColor: 'var(--border)' }}>
-        <span className="font-mono text-[10.5px] tabular-nums" style={{ color: 'var(--text-faint)' }}>{formatTimecode(placed.ms)}</span>
+        <span className="font-mono text-[10.5px] tabular-nums" style={{ color: 'var(--text-faint)' }}>{formatTimecode(placed.ms)}{placed.endMs != null ? ` – ${formatTimecode(placed.endMs)}` : ''}</span>
         <button
           type="button"
           onClick={() => { actions.onRemove(marker.id); onClose(); }}
           className="flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[11px] outline-none transition hover:bg-black/5 focus-visible:ring-1 focus-visible:ring-[var(--accent)] dark:hover:bg-white/10"
           style={{ color: 'var(--text-muted)' }}
         >
-          <Trash2 size={12} aria-hidden />{t('editorTools.markerDelete')}
+          <Trash2 size={12} aria-hidden />{note ? '删除批注' : t('editorTools.markerDelete')}
         </button>
       </div>
     </div>
@@ -157,7 +200,7 @@ function MarkerTag({ marker, ms, flip }: { marker: Marker; ms: number; flip: boo
       className="pointer-events-none absolute top-1/2 z-[3] flex h-[14px] items-center gap-1 whitespace-nowrap rounded-[3px] px-[5px] text-[10px] font-medium leading-none tabular-nums shadow-[0_1px_3px_rgba(0,0,0,.35)]"
       style={{ left: 0, background: MARKER_PAINT[marker.color], color: '#111', transform: `translate(${flip ? 'calc(-100% - 9px)' : '9px'}, -50%)` }}
     >
-      <span className="max-w-[160px] truncate">{marker.name || t('editorTools.markerUntitled')}</span>
+      <span className="max-w-[220px] truncate">{labelOf(marker) || t('editorTools.markerUntitled')}</span>
       <span style={{ opacity: 0.65 }}>{formatTimecode(ms, { hours: false })}</span>
     </span>
   );
@@ -263,6 +306,22 @@ export function LaneMarkers({ placed, lane, actions }: { placed: readonly Placed
   const xs = film.map((p) => (moving?.id === p.marker.id ? moving.ms : p.ms) * pxPerMs).sort((a, b) => a - b);
   return (
     <>
+      {/* a note over a range: a band in its color from its start to its end (it moves with its pin) */}
+      {film.map((p) => {
+        if (p.endMs == null) return null;
+        const shift = moving?.id === p.marker.id ? moving.ms - p.ms : 0;
+        const x = (p.ms + shift) * pxPerMs;
+        const w = Math.max(2, (p.endMs - p.ms) * pxPerMs);
+        const c = MARKER_PAINT[p.marker.color];
+        return (
+          <div
+            key={`band:${p.marker.id}`}
+            data-note-band={p.marker.id}
+            className="pointer-events-none absolute inset-y-[3px] z-[1] rounded-[2px]"
+            style={{ left: x, width: w, background: `${c}40`, borderLeft: `2px solid ${c}`, borderRight: `2px solid ${c}` }}
+          />
+        );
+      })}
       {film.map((p) => {
         const ms = moving?.id === p.marker.id ? moving.ms : p.ms;
         const x = ms * pxPerMs;
@@ -276,7 +335,7 @@ export function LaneMarkers({ placed, lane, actions }: { placed: readonly Placed
             /* one at the very start is drawn whole, a few px in (its line stays on the moment) */
             style={{ left: Math.max(x, 7) }}
             data-marker={p.marker.id}
-            aria-label={p.marker.name || undefined}
+            aria-label={labelOf(p.marker) || undefined}
             onPointerDown={(e) => press(e, p)}
             onPointerEnter={() => {
               setHover(p.marker.id);
@@ -301,14 +360,14 @@ export function LaneMarkers({ placed, lane, actions }: { placed: readonly Placed
               <span className="absolute inset-y-0 left-1/2">
                 <MarkerTag marker={p.marker} ms={ms} flip={x > widthPx - 180} />
               </span>
-            ) : p.marker.name && room >= 16 ? (
+            ) : labelOf(p.marker) && room >= 16 ? (
               /* its name beside it, as far as the next pin */
               <span
                 className="pointer-events-none absolute left-[12px] top-1/2 -translate-y-1/2 truncate whitespace-nowrap text-[10px] leading-none"
                 style={{ maxWidth: room, color: 'var(--text-muted)' }}
                 data-marker-name=""
               >
-                {p.marker.name}
+                {labelOf(p.marker)}
               </span>
             ) : null}
           </div>

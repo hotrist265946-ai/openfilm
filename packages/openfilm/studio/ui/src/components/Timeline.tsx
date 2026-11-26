@@ -760,6 +760,8 @@ export interface TimelineProps {
   markerLane?: { shown: boolean; render: (lane: MarkerLaneView) => React.ReactNode };
   /** The toolbar's Add marker (left of split); M does the same. */
   onAddMarker?: () => void;
+  /** The toolbar's 写批注: a note on the selected clips or captions, else on the range marked, else at the playhead. */
+  onAddNote?: () => void;
   /** The ruler's own right-click menu, at a moment (film ms): adding a marker there. */
   rulerMenu?: (atMs: number) => ContextMenuEntry[];
   /** Drawn on each row, over its clips (the clips' markers). */
@@ -1080,6 +1082,7 @@ export const Timeline = React.memo(function Timeline({
   solo,
   markerLane,
   onAddMarker,
+  onAddNote,
   rulerMenu,
   trackOverlay,
   snapPointsMs,
@@ -4575,6 +4578,11 @@ export const Timeline = React.memo(function Timeline({
         {onAddMarker ? (
           <ToolButton onClick={onAddMarker} disabled={!playable} label={t('editorTools.markerAdd')} hint={keyHint('add-marker')}>
             <MarkerGlyph size={16} />
+          </ToolButton>
+        ) : null}
+        {onAddNote ? (
+          <ToolButton onClick={onAddNote} disabled={!playable} label="写批注（选中镜头/字幕，或先用 I、O 选一段范围）">
+            <MessageSquarePlus size={16} />
           </ToolButton>
         ) : null}
 

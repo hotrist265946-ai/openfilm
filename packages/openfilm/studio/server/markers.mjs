@@ -15,11 +15,19 @@ import { HttpError, json, readJson } from './http.mjs';
 import { TOOL_DIR } from './projects.mjs';
 
 export const MARKERS_FILE = `${TOOL_DIR}/markers.json`;
+/** The notes (批注) as words to read, beside film.html, written with the markers: for the person and their agent. */
+export const NOTES_FILE = '批注.md';
 const COLORS = ['blue', 'green', 'yellow', 'orange', 'red', 'purple'];
 const MAX = 1000;
 const NAME_MAX = 80;
+const NOTE_MAX = 4000;
+const ABOUT_MAX = 400;
 
-/** @typedef {{ id: string, t: number, clip?: string, name?: string, color: string }} Marker */
+/**
+ * A note (批注) is a marker with `note` (what the person wants changed), `about` (what it is on) and, on the film, `end`
+ * (it then covers [t, end]).
+ * @typedef {{ id: string, t: number, clip?: string, name?: string, color: string, end?: number, note?: string, about?: string }} Marker
+ */
 
 /** @param {unknown} v @returns {v is Record<string, unknown>} */
 const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -35,12 +43,18 @@ export function parseMarkers(raw) {
     if (typeof m.t !== 'number' || !Number.isFinite(m.t) || m.t < 0) continue;
     ids.add(m.id);
     const name = typeof m.name === 'string' ? m.name.trim().slice(0, NAME_MAX) : '';
+    const t = Math.round(m.t * 1000) / 1000;
+    const clip = typeof m.clip === 'string' && m.clip ? m.clip.slice(0, 200) : '';
+    const end = !clip && typeof m.end === 'number' && Number.isFinite(m.end) && m.end > t ? Math.round(m.end * 1000) / 1000 : null;
     out.push({
       id: m.id,
-      t: Math.round(m.t * 1000) / 1000,
-      ...(typeof m.clip === 'string' && m.clip ? { clip: m.clip.slice(0, 200) } : {}),
+      t,
+      ...(clip ? { clip } : {}),
       ...(name ? { name } : {}),
       color: COLORS.includes(String(m.color)) ? String(m.color) : 'blue',
+      ...(end != null ? { end } : {}),
+      ...(typeof m.note === 'string' ? { note: m.note.slice(0, NOTE_MAX) } : {}),
+      ...(typeof m.about === 'string' ? { about: m.about.slice(0, ABOUT_MAX) } : {}),
     });
     if (out.length >= MAX) break;
   }
@@ -60,7 +74,31 @@ export async function writeMarkers(root, list) {
   const kept = parseMarkers(list);
   await mkdir(dirname(join(root, MARKERS_FILE)), { recursive: true });
   await writeAtomic(join(root, MARKERS_FILE), `${JSON.stringify(kept, null, 2)}\n`);
+  await writeNotes(root, kept);
   return kept;
+}
+
+/** Seconds as m:ss.ss. @param {number} t */
+const clock = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+
+/**
+ * `批注.md`: every note in film order (where, what it is on, what to change). Written while there are notes, or once
+ * there were (then it says there are none): never when a project has only markers.
+ * @param {string} root @param {Marker[]} list
+ */
+export async function writeNotes(root, list) {
+  const notes = list.filter((m) => m.note !== undefined || m.end !== undefined || m.about !== undefined).sort((a, b) => a.t - b.t);
+  const path = join(root, NOTES_FILE);
+  if (!notes.length) {
+    try { await readFile(path); } catch { return; }
+  }
+  const lines = ['# 批注', '', '在 OpenFilm Studio 里写的修改意见（自动生成，请在 Studio 里改，不要直接改这个文件）。时间是成片时间。', ''];
+  if (!notes.length) lines.push('（暂无批注）', '');
+  notes.forEach((m, i) => {
+    const where = m.end !== undefined ? `${clock(m.t)} – ${clock(m.end)}` : clock(m.t);
+    lines.push(`## ${i + 1}. ${where}${m.about ? `　${m.about}` : ''}`, '', (m.note ?? '').trim() || '（还没写意见）', `<!-- id: ${m.id} -->`, '');
+  });
+  await writeAtomic(path, lines.join('\n'));
 }
 
 /**
